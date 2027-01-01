@@ -1,11 +1,13 @@
 """Calculate the pondered maturity index for defects."""
 
-from bokeh.layouts import column, row
-from bokeh.models import ColumnDataSource, CustomJS, Div
-from bokeh.models.widgets import DataTable, TableColumn
-from bokeh.io import output_file, show
+import html
+
+import plotly.graph_objects as go
 
 from src.jira.jira_wrapper import login, get_open_defects
+
+STATUS_NAMES = ["Analyzing", "Solving", "Verifying", "Closing", "Postponed"]
+SEVERITY_NAMES = ["Severe", "Critical", "Major", "Minor", "Trivial"]
 
 ANALYZING_FACTORS = {
     "Severe": {"Factor": 80, "Count": 0, "Defects": []},
@@ -47,6 +49,14 @@ POSTPONED_FACTORS = {
     "Trivial": {"Factor": 0, "Count": 0, "Defects": []},
 }
 
+STATUS_FACTORS = {
+    "Analyzing": ANALYZING_FACTORS,
+    "Solving": SOLVING_FACTORS,
+    "Verifying": VERIFYING_FACTORS,
+    "Closing": CLOSING_FACTORS,
+    "Postponed": POSTPONED_FACTORS,
+}
+
 PMI_FACTORS = {
     "New": ANALYZING_FACTORS,
     "To_Do": ANALYZING_FACTORS,
@@ -68,45 +78,6 @@ PMI_FACTORS = {
 }
 
 
-def create_cell_selected_handler(div1, data_source, url):
-    """Handle the bar selection and show the list of issues that belong to the selected bar."""
-
-    source_code = """
-        var ind = s1.selected.indices;
-
-        var status = s1.data.status[ind];
-        var grid = document.getElementsByClassName('grid-canvas')[0].children;
-        var column = 0;
-
-        for (var j = 0, jmax = grid[ind].children.length; j < jmax; j++)
-            if(grid[ind].children[j].outerHTML.includes('active'))
-                { column = j }
-
-        var col = s1.data.severity[column-1];
-        console.log(`status:${status} col:${col} column:${column}`);
-
-        var issues = s2[status][col]["Defects"];
-
-        console.log(`issues:${issues} :${issues.length}`);
-
-        div1.text = 'Issues with status <b>'+ String(status) + '</b> and severity <b>' + String(col) + '</b><hr>';
-        for (i = 0; i < issues.length; i++)
-        {
-            issue_name = issues[i][0];
-            issue_summary = issues[i][1];
-            console.log(`${issue_name} : ${issue_summary}`);
-            url = String(jira_url) + "/browse/" + String(issue_name);
-            div1.text += `<a href=${url}>${issue_name}</a> : ${issue_summary}<br>`;
-        }
-    """
-    on_cell_selected = CustomJS(
-        args={"s1": data_source, "s2": PMI_FACTORS, "div1": div1, "jira_url": url},
-        code=source_code,
-    )
-
-    return on_cell_selected
-
-
 def calculate_pmi(open_defects):
     """Calculate the PMI."""
 
@@ -123,85 +94,66 @@ def calculate_pmi(open_defects):
     return pmi
 
 
-def show_pmi(pmi, url):
-    """Show the PMI in a table."""
+def build_pmi_table_data():
+    """Build column values for the PMI Plotly table."""
 
-    output_file("data_table.html")
+    columns = [list(STATUS_NAMES)]
+    for severity in SEVERITY_NAMES:
+        columns.append([STATUS_FACTORS[status][severity]["Count"] for status in STATUS_NAMES])
+    return columns
 
-    severe_counts = [0, 0, 0, 0, 0]
-    critical_counts = [0, 0, 0, 0, 0]
-    major_counts = [0, 0, 0, 0, 0]
-    minor_counts = [0, 0, 0, 0, 0]
-    trivial_counts = [0, 0, 0, 0, 0]
 
-    severe_counts[0] = ANALYZING_FACTORS["Severe"]["Count"]
-    severe_counts[1] = SOLVING_FACTORS["Severe"]["Count"]
-    severe_counts[2] = VERIFYING_FACTORS["Severe"]["Count"]
-    severe_counts[3] = CLOSING_FACTORS["Severe"]["Count"]
-    severe_counts[4] = POSTPONED_FACTORS["Severe"]["Count"]
+def build_issue_details_html(url):
+    """Build an escaped HTML list of defects grouped by status and severity."""
 
-    critical_counts[0] = ANALYZING_FACTORS["Critical"]["Count"]
-    critical_counts[1] = SOLVING_FACTORS["Critical"]["Count"]
-    critical_counts[2] = VERIFYING_FACTORS["Critical"]["Count"]
-    critical_counts[3] = CLOSING_FACTORS["Critical"]["Count"]
-    critical_counts[4] = POSTPONED_FACTORS["Critical"]["Count"]
+    base_url = html.escape(url.rstrip("/"))
+    sections = []
+    for status in STATUS_NAMES:
+        for severity in SEVERITY_NAMES:
+            defects = STATUS_FACTORS[status][severity]["Defects"]
+            if not defects:
+                continue
+            items = []
+            for issue_name, issue_summary in defects:
+                safe_name = html.escape(str(issue_name))
+                safe_summary = html.escape(str(issue_summary))
+                items.append(f'<li><a href="{base_url}/browse/{safe_name}">{safe_name}</a>: {safe_summary}</li>')
+            header = f"<h3>Issues with status {html.escape(status)} and severity {html.escape(severity)}</h3>"
+            sections.append(f"{header}<ul>{''.join(items)}</ul>")
+    return "\n".join(sections)
 
-    major_counts[0] = ANALYZING_FACTORS["Major"]["Count"]
-    major_counts[1] = SOLVING_FACTORS["Major"]["Count"]
-    major_counts[2] = VERIFYING_FACTORS["Major"]["Count"]
-    major_counts[3] = CLOSING_FACTORS["Major"]["Count"]
-    major_counts[4] = POSTPONED_FACTORS["Major"]["Count"]
 
-    minor_counts[0] = ANALYZING_FACTORS["Minor"]["Count"]
-    minor_counts[1] = SOLVING_FACTORS["Minor"]["Count"]
-    minor_counts[2] = VERIFYING_FACTORS["Minor"]["Count"]
-    minor_counts[3] = CLOSING_FACTORS["Minor"]["Count"]
-    minor_counts[4] = POSTPONED_FACTORS["Minor"]["Count"]
+def create_pmi_figure(pmi):
+    """Create the Plotly table figure showing PMI counts by status and severity."""
 
-    trivial_counts[0] = ANALYZING_FACTORS["Trivial"]["Count"]
-    trivial_counts[1] = SOLVING_FACTORS["Trivial"]["Count"]
-    trivial_counts[2] = VERIFYING_FACTORS["Trivial"]["Count"]
-    trivial_counts[3] = CLOSING_FACTORS["Trivial"]["Count"]
-    trivial_counts[4] = POSTPONED_FACTORS["Trivial"]["Count"]
+    header_values = ["", *SEVERITY_NAMES]
+    cell_values = build_pmi_table_data()
 
-    data = {
-        "status": ["Analyzing", "Solving", "Verifying", "Closing", "Postponed"],
-        "severe": severe_counts,
-        "critical": critical_counts,
-        "major": major_counts,
-        "minor": minor_counts,
-        "trivial": trivial_counts,
-        "severity": ["Severe", "Critical", "Major", "Minor", "Trivial"],
-    }
-    source = ColumnDataSource(data)
-
-    columns = [
-        TableColumn(field="status", title=""),
-        TableColumn(field="severe", title="Severe"),
-        TableColumn(field="critical", title="Critical"),
-        TableColumn(field="major", title="Major"),
-        TableColumn(field="minor", title="Minor"),
-        TableColumn(field="trivial", title="Trivial"),
-    ]
-
-    data_table = DataTable(
-        source=source,
-        columns=columns,
-        width=400,
-        height=280,
-        index_position=None,
-        sortable=False,
+    fig = go.Figure(
+        data=[
+            go.Table(
+                header={"values": header_values, "align": "left"},
+                cells={"values": cell_values, "align": "left"},
+            )
+        ]
     )
+    fig.update_layout(title_text=f"PMI: {pmi}", width=600, height=350)
+    return fig
 
-    issue_div = Div()
-    callback = create_cell_selected_handler(issue_div, source, url)
 
-    # pylint: disable=E1101
-    source.selected.js_on_change("indices", callback)
-    # pylint: enable=E1101
+def show_pmi(pmi, url, output_path="data_table.html", show_figure=True):
+    """Write the PMI table report to HTML and optionally open it."""
 
-    pmi_div = Div(text=f"PMI: {pmi}")
-    show(row(column(data_table, pmi_div), issue_div))
+    fig = create_pmi_figure(pmi)
+    table_html = fig.to_html(full_html=True, include_plotlyjs="cdn")
+    details_html = build_issue_details_html(url)
+    if details_html:
+        table_html = table_html.replace("</body>", f"{details_html}\n</body>")
+    with open(output_path, "w", encoding="utf-8") as output_file:
+        output_file.write(table_html)
+    if show_figure:
+        fig.show()
+    return fig
 
 
 def analyze_pmi(url, username, password):
